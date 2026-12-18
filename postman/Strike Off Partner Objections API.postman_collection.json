@@ -179,6 +179,14 @@
                   "pm.test(\"response contains requestId\", function () {",
                   "  var body = pm.response.json();",
                   "  pm.expect(body.requestId).to.exist;",
+                  "});",
+                  "pm.test(\"response body matches the error contract exactly\", function () {",
+                  "  pm.expect(pm.response.json()).to.eql({",
+                  "    status: \"FORBIDDEN\",",
+                  "    error: \"Forbidden\",",
+                  "    message: \"Missing or invalid ERIC-Identity-Type header\",",
+                  "    requestId: pm.request.headers.get(\"X-Request-Id\")",
+                  "  });",
                   "});"
                 ],
                 "type": "text/javascript",
@@ -246,6 +254,14 @@
                   "pm.test(\"response contains requestId\", function () {",
                   "  var body = pm.response.json();",
                   "  pm.expect(body.requestId).to.exist;",
+                  "});",
+                  "pm.test(\"response body matches the error contract exactly\", function () {",
+                  "  pm.expect(pm.response.json()).to.eql({",
+                  "    status: \"FORBIDDEN\",",
+                  "    error: \"Forbidden\",",
+                  "    message: \"Missing or invalid ERIC-Identity-Type header\",",
+                  "    requestId: pm.request.headers.get(\"X-Request-Id\")",
+                  "  });",
                   "});"
                 ],
                 "type": "text/javascript",
@@ -319,6 +335,14 @@
                   "pm.test(\"response contains requestId\", function () {",
                   "  var body = pm.response.json();",
                   "  pm.expect(body.requestId).to.exist;",
+                  "});",
+                  "pm.test(\"response body matches the error contract exactly\", function () {",
+                  "  pm.expect(pm.response.json()).to.eql({",
+                  "    status: \"UNAUTHORIZED\",",
+                  "    error: \"Unauthorized\",",
+                  "    message: \"Invalid API key\",",
+                  "    requestId: pm.request.headers.get(\"X-Request-Id\")",
+                  "  });",
                   "});"
                 ],
                 "type": "text/javascript",
@@ -391,6 +415,14 @@
                   "pm.test(\"response contains requestId\", function () {",
                   "  var body = pm.response.json();",
                   "  pm.expect(body.requestId).to.exist;",
+                  "});",
+                  "pm.test(\"response body matches the error contract exactly\", function () {",
+                  "  pm.expect(pm.response.json()).to.eql({",
+                  "    status: \"UNAUTHORIZED\",",
+                  "    error: \"Unauthorized\",",
+                  "    message: \"Invalid API key\",",
+                  "    requestId: pm.request.headers.get(\"X-Request-Id\")",
+                  "  });",
                   "});"
                 ],
                 "type": "text/javascript",
@@ -924,6 +956,24 @@
     },
     {
       "name": "Healthcheck",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"healthcheck returns 200\", function () {",
+              "  pm.response.to.have.status(200);",
+              "});",
+              "pm.test(\"healthcheck reports UP\", function () {",
+              "  pm.expect(pm.response.json().status).to.eql(\"UP\");",
+              "});"
+            ],
+            "type": "text/javascript",
+            "packages": {},
+            "requests": {}
+          }
+        }
+      ],
       "request": {
         "method": "GET",
         "header": [
@@ -1615,7 +1665,7 @@
                   "});",
                   "pm.test(\"error message indicates company name mismatch\", function () {",
                   "  var body = pm.response.json();",
-                  "  pm.expect(body.message).to.include(\"Company name mismatch\");",
+                  "  pm.expect(body.message).to.eql(\"Company name does not match.\");",
                   "});"
                 ],
                 "type": "text/javascript",

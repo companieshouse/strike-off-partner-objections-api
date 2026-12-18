@@ -2,13 +2,16 @@ package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.ExpectedCount.once;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -16,25 +19,26 @@ import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.http.HttpEntity;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.ResponseCreator;
+import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClient;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.config.HmrcOAuthProperties;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.exception.HmrcAuthenticationTokenProviderException;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.model.HmrcOAuthTokenResponse;
 
 @Tag("unit-test")
-@ExtendWith(MockitoExtension.class)
 class HmrcAccessTokenProviderTest {
 
     private static final String TOKEN_URL = "https://hmrc.test/oauth/token";
@@ -42,76 +46,78 @@ class HmrcAccessTokenProviderTest {
     private static final String CLIENT_SECRET = "client-secret-SHOULD-NOT-APPEAR";
     private static final String ACCESS_TOKEN = "access-token-SHOULD-NOT-APPEAR";
     private static final String REPLACEMENT_TOKEN = "replacement-access-token";
+    private static final String CLIENT_CREDENTIALS_GRANT = "client_credentials";
+    private static final String BEARER_TOKEN_TYPE = "bearer";
+    private static final long TOKEN_LIFETIME_SECONDS = 3600;
+    private static final long EXPIRY_SKEW_SECONDS = 60;
+    private static final long SECONDS_BEFORE_REFRESH = TOKEN_LIFETIME_SECONDS - EXPIRY_SKEW_SECONDS - 1;
+    private static final long SECONDS_UNTIL_REFRESH = TOKEN_LIFETIME_SECONDS - EXPIRY_SKEW_SECONDS;
     private static final Instant INITIAL_TIME = Instant.parse("2026-10-21T10:00:00Z");
+    private static final String TOKEN_REQUEST_FAILED = "Failed to obtain HMRC OAuth access token";
+    private static final String INVALID_TOKEN_RESPONSE = "HMRC OAuth token endpoint returned an invalid response";
+    private static final String INVALID_CONFIGURATION = "HMRC OAuth configuration is incomplete";
 
-    @Mock
-    private RestTemplate restTemplate;
-
+    private MockRestServiceServer server;
     private MutableClock clock;
     private HmrcOAuthProperties properties;
     private HmrcAccessTokenProvider tokenProvider;
 
     @BeforeEach
     void setUp() {
+        RestClient.Builder restClientBuilder = RestClient.builder();
+        server = MockRestServiceServer.bindTo(restClientBuilder).build();
         clock = new MutableClock(INITIAL_TIME);
         properties = new HmrcOAuthProperties(
-                TOKEN_URL, CLIENT_ID, CLIENT_SECRET, "client_credentials", 60);
-        tokenProvider = new HmrcAccessTokenProvider(restTemplate, properties, clock);
+                TOKEN_URL, CLIENT_ID, CLIENT_SECRET, CLIENT_CREDENTIALS_GRANT, EXPIRY_SKEW_SECONDS);
+        tokenProvider = new HmrcAccessTokenProvider(restClientBuilder.build(), properties, clock);
     }
 
     @Test
     void getAccessTokenSendsConfirmedClientCredentialsForm() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(successResponse(ACCESS_TOKEN, 3600));
+        MultiValueMap<String, String> expectedForm = new LinkedMultiValueMap<>();
+        expectedForm.add("grant_type", CLIENT_CREDENTIALS_GRANT);
+        expectedForm.add("client_id", CLIENT_ID);
+        expectedForm.add("client_secret", CLIENT_SECRET);
+        server.expect(once(), requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_FORM_URLENCODED))
+                .andExpect(headerDoesNotExist(HttpHeaders.AUTHORIZATION))
+                .andExpect(content().formData(expectedForm))
+                .andRespond(tokenResponse(ACCESS_TOKEN));
 
         String result = tokenProvider.getAccessToken();
 
         assertThat(result).isEqualTo(ACCESS_TOKEN);
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<HttpEntity<MultiValueMap<String, String>>> requestCaptor =
-                ArgumentCaptor.forClass(HttpEntity.class);
-        verify(restTemplate).postForEntity(
-                eq(TOKEN_URL), requestCaptor.capture(), eq(HmrcOAuthTokenResponse.class));
-        HttpEntity<MultiValueMap<String, String>> request = requestCaptor.getValue();
-        assertThat(request.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_FORM_URLENCODED);
-        assertThat(request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION)).isNull();
-        assertThat(request.getBody()).containsEntry("grant_type", java.util.List.of("client_credentials"));
-        assertThat(request.getBody()).containsEntry("client_id", java.util.List.of(CLIENT_ID));
-        assertThat(request.getBody()).containsEntry("client_secret", java.util.List.of(CLIENT_SECRET));
-        assertThat(request.getBody()).doesNotContainKey("scope");
+        server.verify();
     }
 
     @Test
     void getAccessTokenReusesTokenUntilRefreshTime() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(successResponse(ACCESS_TOKEN, 3600));
+        expectTokenRequest(tokenResponse(ACCESS_TOKEN));
 
         assertThat(tokenProvider.getAccessToken()).isEqualTo(ACCESS_TOKEN);
-        clock.advanceSeconds(3539);
+        clock.advanceSeconds(SECONDS_BEFORE_REFRESH);
         assertThat(tokenProvider.getAccessToken()).isEqualTo(ACCESS_TOKEN);
 
-        verify(restTemplate).postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class));
+        server.verify();
     }
 
     @Test
     void getAccessTokenReplacesTokenAtConfiguredRefreshTime() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(successResponse(ACCESS_TOKEN, 3600))
-                .thenReturn(successResponse(REPLACEMENT_TOKEN, 3600));
+        expectTokenRequest(tokenResponse(ACCESS_TOKEN));
+        expectTokenRequest(tokenResponse(REPLACEMENT_TOKEN));
 
         assertThat(tokenProvider.getAccessToken()).isEqualTo(ACCESS_TOKEN);
-        clock.advanceSeconds(3540);
+        clock.advanceSeconds(SECONDS_UNTIL_REFRESH);
 
         assertThat(tokenProvider.getAccessToken()).isEqualTo(REPLACEMENT_TOKEN);
-        verify(restTemplate, times(2)).postForEntity(
-                eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class));
+        server.verify();
     }
 
     @Test
     void invalidateRejectedTokenObtainsReplacementWithoutInvalidatingNewerToken() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(successResponse(ACCESS_TOKEN, 3600))
-                .thenReturn(successResponse(REPLACEMENT_TOKEN, 3600));
+        expectTokenRequest(tokenResponse(ACCESS_TOKEN));
+        expectTokenRequest(tokenResponse(REPLACEMENT_TOKEN));
 
         assertThat(tokenProvider.getAccessToken()).isEqualTo(ACCESS_TOKEN);
         tokenProvider.invalidate(ACCESS_TOKEN);
@@ -119,91 +125,95 @@ class HmrcAccessTokenProviderTest {
         tokenProvider.invalidate(ACCESS_TOKEN);
 
         assertThat(tokenProvider.getAccessToken()).isEqualTo(REPLACEMENT_TOKEN);
-        verify(restTemplate, times(2)).postForEntity(
-                eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class));
+        server.verify();
     }
 
     @Test
     void getAccessTokenSanitizesEndpointFailure() {
         String sensitiveResponse = CLIENT_SECRET + " " + ACCESS_TOKEN;
-        HttpClientErrorException endpointFailure = HttpClientErrorException.create(
-                HttpStatus.UNAUTHORIZED,
-                "Unauthorized",
-                HttpHeaders.EMPTY,
-                sensitiveResponse.getBytes(StandardCharsets.UTF_8),
-                StandardCharsets.UTF_8);
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenThrow(endpointFailure);
+        expectTokenRequest(withStatus(HttpStatus.UNAUTHORIZED).body(sensitiveResponse));
 
         assertThatThrownBy(tokenProvider::getAccessToken)
                 .isInstanceOf(HmrcAuthenticationTokenProviderException.class)
-                .hasMessage("Failed to obtain HMRC OAuth access token: statusCode=401")
+                .hasMessage(TOKEN_REQUEST_FAILED + ": statusCode=401")
                 .hasMessageNotContaining(CLIENT_ID)
                 .hasMessageNotContaining(CLIENT_SECRET)
                 .hasMessageNotContaining(ACCESS_TOKEN)
-                .hasCauseInstanceOf(RestClientException.class);
+                .hasCauseInstanceOf(HttpClientErrorException.Unauthorized.class);
     }
 
     @Test
     void getAccessTokenSanitizesTransportFailure() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenThrow(new RestClientException(CLIENT_SECRET));
+        expectTokenRequest(withException(new IOException(CLIENT_SECRET)));
 
         assertThatThrownBy(tokenProvider::getAccessToken)
                 .isInstanceOf(HmrcAuthenticationTokenProviderException.class)
-                .hasMessage("Failed to obtain HMRC OAuth access token")
+                .hasMessage(TOKEN_REQUEST_FAILED)
                 .hasMessageNotContaining(CLIENT_SECRET)
-                .hasCauseInstanceOf(RestClientException.class);
+                .hasCauseInstanceOf(ResourceAccessException.class);
     }
 
     @Test
     void getAccessTokenRejectsMissingResponseBody() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(ResponseEntity.ok().build());
+        expectTokenRequest(withSuccess());
 
         assertThatThrownBy(tokenProvider::getAccessToken)
                 .isInstanceOf(HmrcAuthenticationTokenProviderException.class)
-                .hasMessage("HMRC OAuth token endpoint returned an invalid response");
+                .hasMessage(INVALID_TOKEN_RESPONSE);
     }
 
-    @Test
-    void getAccessTokenRejectsBlankToken() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(successResponse(" ", 3600));
+    @ParameterizedTest
+    @CsvSource({
+            "' ', bearer, 3600",
+            "access-token, mac, 3600",
+            "access-token, bearer, 0"
+    })
+    void getAccessTokenRejectsInvalidTokenResponse(String token, String tokenType, long expiresIn) {
+        expectTokenRequest(tokenResponse(token, tokenType, expiresIn));
 
         assertThatThrownBy(tokenProvider::getAccessToken)
-                .isInstanceOf(HmrcAuthenticationTokenProviderException.class);
+                .isInstanceOf(HmrcAuthenticationTokenProviderException.class)
+                .hasMessage(INVALID_TOKEN_RESPONSE);
     }
 
-    @Test
-    void getAccessTokenRejectsUnexpectedTokenType() {
-        HmrcOAuthTokenResponse response = new HmrcOAuthTokenResponse(ACCESS_TOKEN, "mac", 3600);
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(ResponseEntity.ok(response));
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   "})
+    void getAccessTokenRejectsIncompleteConfiguration(String clientSecret) {
+        HmrcOAuthProperties incompleteProperties = new HmrcOAuthProperties(
+                TOKEN_URL, CLIENT_ID, clientSecret, CLIENT_CREDENTIALS_GRANT, EXPIRY_SKEW_SECONDS);
+        HmrcAccessTokenProvider misconfiguredProvider =
+                new HmrcAccessTokenProvider(RestClient.create(), incompleteProperties, clock);
 
-        assertThatThrownBy(tokenProvider::getAccessToken)
-                .isInstanceOf(HmrcAuthenticationTokenProviderException.class);
-    }
-
-    @Test
-    void getAccessTokenRejectsNonPositiveExpiry() {
-        when(restTemplate.postForEntity(eq(TOKEN_URL), any(), eq(HmrcOAuthTokenResponse.class)))
-                .thenReturn(successResponse(ACCESS_TOKEN, 0));
-
-        assertThatThrownBy(tokenProvider::getAccessToken)
-                .isInstanceOf(HmrcAuthenticationTokenProviderException.class);
+        assertThatThrownBy(misconfiguredProvider::getAccessToken)
+                .isInstanceOf(HmrcAuthenticationTokenProviderException.class)
+                .hasMessage(INVALID_CONFIGURATION);
     }
 
     @Test
     void sensitiveConfigurationAndResponseModelsDoNotExposeValuesThroughToString() {
-        HmrcOAuthTokenResponse response = new HmrcOAuthTokenResponse(ACCESS_TOKEN, "bearer", 3600);
+        HmrcOAuthTokenResponse response =
+                new HmrcOAuthTokenResponse(ACCESS_TOKEN, BEARER_TOKEN_TYPE, TOKEN_LIFETIME_SECONDS);
 
         assertThat(properties.toString()).doesNotContain(CLIENT_ID, CLIENT_SECRET);
         assertThat(response.toString()).doesNotContain(ACCESS_TOKEN);
     }
 
-    private ResponseEntity<HmrcOAuthTokenResponse> successResponse(String token, long expiresIn) {
-        return ResponseEntity.ok(new HmrcOAuthTokenResponse(token, "bearer", expiresIn));
+    private void expectTokenRequest(ResponseCreator responseCreator) {
+        server.expect(once(), requestTo(TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(responseCreator);
+    }
+
+    private static ResponseCreator tokenResponse(String token) {
+        return tokenResponse(token, BEARER_TOKEN_TYPE, TOKEN_LIFETIME_SECONDS);
+    }
+
+    private static ResponseCreator tokenResponse(String token, String tokenType, long expiresIn) {
+        String json = """
+                {"access_token":"%s","token_type":"%s","expires_in":%d}
+                """.formatted(token, tokenType, expiresIn);
+        return withSuccess(json, MediaType.APPLICATION_JSON);
     }
 
     private static final class MutableClock extends Clock {
@@ -234,5 +244,3 @@ class HmrcAccessTokenProviderTest {
         }
     }
 }
-
-

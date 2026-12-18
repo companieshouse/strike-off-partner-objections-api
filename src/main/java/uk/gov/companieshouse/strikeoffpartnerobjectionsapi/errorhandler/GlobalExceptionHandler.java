@@ -1,7 +1,5 @@
 package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.errorhandler;
 
-import com.fasterxml.jackson.databind.exc.InvalidFormatException;
-import com.fasterxml.jackson.databind.JsonMappingException;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.util.Comparator;
@@ -19,6 +17,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.exc.InvalidFormatException;
 import uk.gov.companieshouse.api.error.ApiErrorResponseException;
 import uk.gov.companieshouse.api.objections.model.ApiError;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.exception.CompanyValidationException;
@@ -214,9 +214,7 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(HmrcCallbackFailedException.class)
-    public ResponseEntity<ApiError> handleHmrcCallbackFailedException(
-            HmrcCallbackFailedException ex) {
-
+    public ResponseEntity<ApiError> handleHmrcCallbackFailedException() {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(new ApiError(
                         HMRC_CALLBACK_FAILED_CODE,
@@ -289,22 +287,11 @@ public class GlobalExceptionHandler {
         return message != null && message.contains(REQUIRED_BODY_MISSING);
     }
 
-    private static InvalidFormatException findInvalidFormatCause(Throwable cause) {
-        Throwable current = cause;
+    private static <T extends Throwable> T findCause(Throwable throwable, Class<T> causeType) {
+        Throwable current = throwable;
         while (current != null) {
-            if (current instanceof InvalidFormatException invalidFormatException) {
-                return invalidFormatException;
-            }
-            current = current.getCause();
-        }
-        return null;
-    }
-
-    private static JsonMappingException findJsonMappingCause(Throwable cause) {
-        Throwable current = cause;
-        while (current != null) {
-            if (current instanceof JsonMappingException jsonMappingException) {
-                return jsonMappingException;
+            if (causeType.isInstance(current)) {
+                return causeType.cast(current);
             }
             current = current.getCause();
         }
@@ -312,17 +299,19 @@ public class GlobalExceptionHandler {
     }
 
     private static String resolveUnreadableField(HttpMessageNotReadableException ex) {
-        Throwable cause = ex.getMostSpecificCause();
-        InvalidFormatException invalidFormatException = findInvalidFormatCause(cause);
+        // Search from the direct cause: Jackson 3 can wrap a non-Jackson root cause (such as an enum
+        // factory's IllegalArgumentException), so the most specific cause carries no field path.
+        Throwable cause = ex.getCause();
+        InvalidFormatException invalidFormatException = findCause(cause, InvalidFormatException.class);
         if (invalidFormatException != null && !invalidFormatException.getPath().isEmpty()) {
-            return invalidFormatException.getPath().getLast().getFieldName();
+            return invalidFormatException.getPath().getLast().getPropertyName();
         }
 
-        JsonMappingException jsonMappingException = findJsonMappingCause(cause);
-        if (jsonMappingException == null || jsonMappingException.getPath().isEmpty()) {
+        DatabindException databindException = findCause(cause, DatabindException.class);
+        if (databindException == null || databindException.getPath().isEmpty()) {
             return null;
         }
-        return jsonMappingException.getPath().getLast().getFieldName();
+        return databindException.getPath().getLast().getPropertyName();
     }
 
 

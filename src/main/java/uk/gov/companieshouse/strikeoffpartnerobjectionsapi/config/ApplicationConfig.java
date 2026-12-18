@@ -1,11 +1,12 @@
 package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.config;
 
+import java.time.Duration;
 import org.jspecify.annotations.NonNull;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import uk.gov.companieshouse.api.InternalApiClient;
@@ -19,6 +20,8 @@ import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.interceptor.Sensitive
 public class ApplicationConfig implements WebMvcConfigurer {
 
     private static final int CACHE_POLICY_ORDER = 0;
+    private static final Duration HTTP_CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration HTTP_READ_TIMEOUT = Duration.ofSeconds(10);
     private static final String[] SENSITIVE_PATHS = {
             "/company/{company_number}/strike-off-partner-objections",
             "/company/{company_number}/strike-off-partner-objections/**",
@@ -49,11 +52,13 @@ public class ApplicationConfig implements WebMvcConfigurer {
     }
 
     @Bean
-    public RestTemplate restTemplate() {
+    public RestClient restClient() {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(5000); // 5 seconds
-        requestFactory.setReadTimeout(10000); // 10 seconds
-        return new RestTemplate(requestFactory);
+        requestFactory.setConnectTimeout(HTTP_CONNECT_TIMEOUT);
+        requestFactory.setReadTimeout(HTTP_READ_TIMEOUT);
+        return RestClient.builder()
+                .requestFactory(requestFactory)
+                .build();
     }
 
     @Override
