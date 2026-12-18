@@ -5,16 +5,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.config.HmrcOAuthProperties;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.exception.HmrcAuthenticationTokenProviderException;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.model.HmrcOAuthTokenResponse;
@@ -32,18 +29,18 @@ public class HmrcAccessTokenProvider {
     private static final String INVALID_TOKEN_RESPONSE = "HMRC OAuth token endpoint returned an invalid response";
     private static final String INVALID_CONFIGURATION = "HMRC OAuth configuration is incomplete";
 
-    private final RestTemplate restTemplate;
+    private final RestClient restClient;
     private final HmrcOAuthProperties properties;
     private final Clock clock;
     private final AtomicReference<CachedAccessToken> cachedAccessToken = new AtomicReference<>();
 
     @Autowired
-    public HmrcAccessTokenProvider(RestTemplate restTemplate, HmrcOAuthProperties properties) {
-        this(restTemplate, properties, Clock.systemUTC());
+    public HmrcAccessTokenProvider(RestClient restClient, HmrcOAuthProperties properties) {
+        this(restClient, properties, Clock.systemUTC());
     }
 
-    HmrcAccessTokenProvider(RestTemplate restTemplate, HmrcOAuthProperties properties, Clock clock) {
-        this.restTemplate = restTemplate;
+    HmrcAccessTokenProvider(RestClient restClient, HmrcOAuthProperties properties, Clock clock) {
+        this.restClient = restClient;
         this.properties = properties;
         this.clock = clock;
     }
@@ -94,9 +91,6 @@ public class HmrcAccessTokenProvider {
         String clientId = requireConfigured(properties.clientId(), "clientId");
         String clientSecret = requireConfigured(properties.clientSecret(), "clientSecret");
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("grant_type", grantType);
         form.add("client_id", clientId);
@@ -104,9 +98,12 @@ public class HmrcAccessTokenProvider {
 
         try {
             LOGGER.info("Requesting HMRC OAuth access token");
-            ResponseEntity<HmrcOAuthTokenResponse> response = restTemplate.postForEntity(
-                    tokenUrl, new HttpEntity<>(form, headers), HmrcOAuthTokenResponse.class);
-            return response.getBody();
+            return restClient.post()
+                    .uri(tokenUrl)
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(form)
+                    .retrieve()
+                    .body(HmrcOAuthTokenResponse.class);
         } catch (HttpStatusCodeException exception) {
             LOGGER.error(TOKEN_REQUEST_FAILED + ": statusCode=" + exception.getStatusCode().value(), exception);
             throw new HmrcAuthenticationTokenProviderException(

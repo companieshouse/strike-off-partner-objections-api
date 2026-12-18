@@ -37,6 +37,34 @@ To build the `strike-off-partner-objections-api`, you will need:
 
 You will also need a REST client (e.g. Postman or Bruno) if you wish to interact with the `strike-off-partner-objections-api` service endpoints.
 
+## Building and testing with Make
+
+Run `make` from the repository root. **Building and packaging compile the tests but
+do not run them** (`mvn package -DskipTests=true`). Run `make test` for a full
+check before submitting changes. Integration tests use Testcontainers to start
+MongoDB and Kafka, so Docker must be running.
+
+| Command | What it does |
+| --- | --- |
+| `make`, `make all` or `make build` | Builds the application and copies `strike-off-partner-objections-api.jar` to the repository root. |
+| `make test-unit` | Runs Maven tests excluding those tagged `integration-test`. |
+| `make test-integration` | Runs only tests tagged `integration-test`. |
+| `make test` | Runs the full suite and Maven verification checks with `mvn verify`. |
+| `make clean` | Removes Maven output, the root JAR, release ZIPs, temporary build directories and `build.log`. |
+| `make package version=1.2.3` | Builds the JAR and bundles it with `start.sh` and `routes.yaml` in `strike-off-partner-objections-api-1.2.3.zip`. Requires `zip`. |
+| `make dist version=1.2.3` | Runs `clean`, `build` and `package` in order, producing both the root JAR and the ZIP. |
+| `make sonar` | Runs SonarQube analysis with `mvn sonar:sonar`. |
+| `make sonar-pr-analysis` | Runs SonarQube analysis with the `sonar-pr-analysis` Maven profile. |
+
+Each test target runs `make clean` first. If you need the root JAR after testing,
+run `make test && make build`. Both `build` and `package` set the project version
+in `pom.xml` without a backup. The default is `unversioned`; replace `1.2.3`
+above with the release version.
+
+Concourse runs `make build test-unit` for pull requests and main branch analysis,
+then `make build test-integration` in a separate job on the main branch.
+Keeping tests out of `build` avoids running the unit suite twice.
+
 ## Sensitive response cache policy
 
 Responses reaching the MVC interceptor chain for the following application route

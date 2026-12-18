@@ -1,12 +1,12 @@
 package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.interceptor;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
+import tools.jackson.databind.json.JsonMapper;
 import uk.gov.companieshouse.logging.util.DataMap;
 
 import java.io.IOException;
@@ -28,7 +28,7 @@ public class AuthenticationInterceptor implements HandlerInterceptor {
     private static final String ERIC_PERMISSIONS_HEADER = "ERIC-Authorised-Application-Permissions";
     private static final String AUTHENTICATION_VALIDATION_FAILED = "Authentication validation failed";
 
-    private static final ObjectMapper objectMapper = new ObjectMapper();
+    private static final JsonMapper JSON_MAPPER = JsonMapper.shared();
 
     @Override
     public boolean preHandle(HttpServletRequest request, @NonNull HttpServletResponse response, @NonNull Object handler) {
@@ -94,12 +94,7 @@ public class AuthenticationInterceptor implements HandlerInterceptor {
         response.setStatus(HttpServletResponse.SC_FORBIDDEN);
         response.setContentType("application/json");
         try {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", HttpStatus.FORBIDDEN);
-            errorResponse.put("error", "Forbidden");
-            errorResponse.put("message", message);
-            errorResponse.put("requestId", requestId);
-            response.getWriter().write(objectMapper.writeValueAsString(errorResponse));
+            response.getWriter().write(errorBody(HttpStatus.FORBIDDEN, "Forbidden", message, requestId));
         } catch (IOException e) {
             var logMap = new DataMap.Builder()
                     .requestId(requestId)
@@ -114,12 +109,7 @@ public class AuthenticationInterceptor implements HandlerInterceptor {
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setContentType("application/json");
         try {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", HttpStatus.UNAUTHORIZED);
-            errorResponse.put("error", "Unauthorized");
-            errorResponse.put("message", "Invalid API key");
-            errorResponse.put("requestId", requestId);
-            response.getWriter().write(objectMapper.writeValueAsString(errorResponse));
+            response.getWriter().write(errorBody(HttpStatus.UNAUTHORIZED, "Unauthorized", "Invalid API key", requestId));
         } catch (IOException e) {
             var logMap = new DataMap.Builder()
                     .requestId(requestId)
@@ -128,6 +118,17 @@ public class AuthenticationInterceptor implements HandlerInterceptor {
                     .getLogMap();
             LOGGER.error("Failed to write unauthorized error response", e, logMap);
         }
+    }
+
+    private static String errorBody(HttpStatus status, String error, String message, String requestId) {
+        // HashMap keeps the null requestId and the existing field order.
+        Map<String, String> errorResponse = new HashMap<>();
+        // Jackson 3 writes enums via toString() ("403 FORBIDDEN"); name() keeps the existing "FORBIDDEN" value.
+        errorResponse.put("status", status.name());
+        errorResponse.put("error", error);
+        errorResponse.put("message", message);
+        errorResponse.put("requestId", requestId);
+        return JSON_MAPPER.writeValueAsString(errorResponse);
     }
 
     private static boolean hasRequiredPermission(HttpServletRequest request) {

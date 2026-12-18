@@ -2,15 +2,15 @@ package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.errorhandler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
-import com.fasterxml.jackson.databind.exc.InvalidFormatException;
 import com.google.api.client.http.HttpHeaders;
 import com.google.api.client.http.HttpResponseException;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Tag;
@@ -18,25 +18,36 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.exc.InvalidFormatException;
 import uk.gov.companieshouse.api.error.ApiErrorResponseException;
 import uk.gov.companieshouse.api.objections.model.ApiError;
+import uk.gov.companieshouse.api.objections.model.CreateObjectionRequest;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.exception.CompanyValidationException;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.exception.EmailValidationException;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.exception.ServiceException;
 
 @Tag("unit-test")
 class GlobalExceptionHandlerTest {
+
+    private static final String GENERIC_PARSE_ERROR = "Cannot deserialize value";
+    private static final String PARTNER_OBJECTION_REASON_FIELD = "partner_objection_reason";
+    private static final String PARTNER_CASE_REFERENCE_FIELD = "partner_case_reference";
 
     private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
 
@@ -93,11 +104,25 @@ class GlobalExceptionHandlerTest {
     @ParameterizedTest
     @MethodSource("unreadableMessageMappedPathCases")
     void handleUnreadableMessage_whenMappedPathIsPresent_returnsExpectedErrorCode(Throwable cause, String expectedErrorCode) {
-        HttpMessageNotReadableException ex = unreadable("Cannot deserialize value", cause);
+        HttpMessageNotReadableException ex = unreadable(GENERIC_PARSE_ERROR, cause);
 
         ResponseEntity<ApiError> response = handler.handleUnreadableMessage(ex);
         ApiError body = requireBody(response);
 
+        assertEquals(expectedErrorCode, body.getErrorCode());
+    }
+
+    @ParameterizedTest
+    @MethodSource("jacksonConverterFailureCases")
+    void handleUnreadableMessage_whenJacksonConverterRejectsBody_resolvesErrorFromFieldPath(
+            String requestJson, String expectedErrorCode) {
+        HttpMessageNotReadableException conversionFailure = readCreateObjectionRequest(requestJson);
+        HttpMessageNotReadableException ex = unreadable(GENERIC_PARSE_ERROR, conversionFailure.getCause());
+
+        ResponseEntity<ApiError> response = handler.handleUnreadableMessage(ex);
+        ApiError body = requireBody(response);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
         assertEquals(expectedErrorCode, body.getErrorCode());
     }
 
@@ -115,6 +140,20 @@ class GlobalExceptionHandlerTest {
         ApiError body = requireBody(response);
 
         assertEquals("INVALID_REASON", body.getErrorCode());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "completely unknown parse issue")
+    void handleUnreadableMessage_whenCauseIsNullAndMessageIsUnrecognised_returnsMissingRequired(String message) {
+        HttpMessageNotReadableException ex = new HttpMessageNotReadableException(
+                message, new MockHttpInputMessage(new byte[0]));
+
+        ResponseEntity<ApiError> response = handler.handleUnreadableMessage(ex);
+        ApiError body = requireBody(response);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("MISSING_REQUIRED_PARAMETER", body.getErrorCode());
     }
 
     @ParameterizedTest
@@ -262,6 +301,19 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void handleServiceException_whenUpstreamMessageAndServiceMessageAreNull_usesDefaultMessage() {
+        ApiErrorResponseException upstream = apiErrorResponseException(404, null);
+        ServiceException ex = new ServiceException(null, upstream);
+
+        ResponseEntity<ApiError> response = handler.handleServiceException(ex);
+        ApiError body = requireBody(response);
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertEquals("not_found", body.getErrorCode());
+        assertEquals("Request failed", body.getMessage());
+    }
+
+    @Test
     void handleServiceException_whenUpstreamStatusCannotBeResolved_returnsInternalServerError() {
         ApiErrorResponseException upstream = apiErrorResponseException(599, "upstream error");
         ServiceException ex = new ServiceException("service failure", upstream);
@@ -294,6 +346,16 @@ class GlobalExceptionHandlerTest {
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
         assertEquals("internal_server_error", body.getErrorCode());
         assertEquals("Internal Server Error", body.getMessage());
+    }
+
+    @Test
+    void handleHmrcCallbackFailedException_whenInvoked_returnsInternalServerErrorWithCallbackCode() {
+        ResponseEntity<ApiError> response = handler.handleHmrcCallbackFailedException();
+        ApiError body = requireBody(response);
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+        assertEquals("hmrc_callback_failed", body.getErrorCode());
+        assertEquals("Processing status was saved, but the HMRC callback failed.", body.getMessage());
     }
 
     @Test
@@ -470,6 +532,25 @@ class GlobalExceptionHandlerTest {
         return new HttpMessageNotReadableException(message, cause, new MockHttpInputMessage(new byte[0]));
     }
 
+    private static HttpMessageNotReadableException readCreateObjectionRequest(String requestJson) {
+        JacksonJsonHttpMessageConverter converter = new JacksonJsonHttpMessageConverter();
+        MockHttpInputMessage inputMessage = new MockHttpInputMessage(requestJson.getBytes(StandardCharsets.UTF_8));
+        return assertThrows(HttpMessageNotReadableException.class,
+                () -> converter.read(CreateObjectionRequest.class, inputMessage));
+    }
+
+    private static DatabindException databindExceptionAtProperty(String propertyName, Throwable cause) {
+        DatabindException exception = DatabindException.from((JsonParser) null, "bad mapping", cause);
+        exception.prependPath(new Object(), propertyName);
+        return exception;
+    }
+
+    private static InvalidFormatException invalidFormatExceptionAtProperty(String propertyName) {
+        InvalidFormatException exception = InvalidFormatException.from(null, "bad format", "bad", String.class);
+        exception.prependPath(new Object(), propertyName);
+        return exception;
+    }
+
 
     private ApiErrorResponseException apiErrorResponseException(int statusCode, String statusMessage) {
         HttpResponseException.Builder builder = new HttpResponseException.Builder(
@@ -488,11 +569,28 @@ class GlobalExceptionHandlerTest {
     }
 
     private static Stream<Arguments> unreadableMessageMappedPathCases() {
-        JsonMappingException invalidReason = JsonMappingException.from((com.fasterxml.jackson.core.JsonParser) null, "bad mapping");
-        invalidReason.prependPath(new Object(), "partner_objection_reason");
+        DatabindException indexedPath = DatabindException.from((JsonParser) null, "bad mapping");
+        indexedPath.prependPath(new Object(), 0);
 
         return Stream.of(
-                Arguments.of(invalidReason, "INVALID_REASON")
+                Arguments.of(databindExceptionAtProperty(PARTNER_OBJECTION_REASON_FIELD, null), "INVALID_REASON"),
+                Arguments.of(databindExceptionAtProperty("partnerObjectionReason", null), "INVALID_REASON"),
+                Arguments.of(invalidFormatExceptionAtProperty(PARTNER_OBJECTION_REASON_FIELD), "INVALID_REASON"),
+                Arguments.of(databindExceptionAtProperty(PARTNER_OBJECTION_REASON_FIELD,
+                        new IllegalArgumentException("Unexpected value 'bad'")), "INVALID_REASON"),
+                Arguments.of(new IllegalStateException("wrapper",
+                        databindExceptionAtProperty(PARTNER_OBJECTION_REASON_FIELD, null)), "INVALID_REASON"),
+                Arguments.of(databindExceptionAtProperty(PARTNER_CASE_REFERENCE_FIELD, null), "MISSING_REQUIRED_PARAMETER"),
+                Arguments.of(invalidFormatExceptionAtProperty(PARTNER_CASE_REFERENCE_FIELD), "MISSING_REQUIRED_PARAMETER"),
+                Arguments.of(indexedPath, "MISSING_REQUIRED_PARAMETER")
+        );
+    }
+
+    private static Stream<Arguments> jacksonConverterFailureCases() {
+        return Stream.of(
+                Arguments.of("{\"partner_objection_reason\":\"not-a-real-reason\"}", "INVALID_REASON"),
+                Arguments.of("{\"partner_objection_reason\":{\"nested\":true}}", "INVALID_REASON"),
+                Arguments.of("{\"partner_case_reference\":{\"nested\":true}}", "MISSING_REQUIRED_PARAMETER")
         );
     }
 

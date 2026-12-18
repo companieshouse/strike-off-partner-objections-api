@@ -3,13 +3,15 @@ package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.config;
 import org.junit.jupiter.api.BeforeAll;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.MongoDBContainer;
+import org.testcontainers.mongodb.MongoDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import static uk.gov.companieshouse.strikeoffpartnerobjectionsapi.config.BaseTestConstants.MONGO_VERSION;
 
 public abstract class MongoDbIntegration {
-    protected static final MongoDBContainer mongoDBContainer = new MongoDBContainer( DockerImageName.parse( "mongo:" + MONGO_VERSION ) );
+    protected static final MongoDBContainer mongoDBContainer = new MongoDBContainer(
+            DockerImageName.parse("mongo:" + MONGO_VERSION)
+    ).withReplicaSet();
 
     @DynamicPropertySource
     public static void setProperties( final DynamicPropertyRegistry registry ) {
@@ -23,7 +25,6 @@ public abstract class MongoDbIntegration {
         mongoDBContainer.start();
     }
 }
-
 
 
 

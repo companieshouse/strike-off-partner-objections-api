@@ -3,15 +3,13 @@ package uk.gov.companieshouse.strikeoffpartnerobjectionsapi.service;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 import uk.gov.companieshouse.logging.util.DataMap;
 import uk.gov.companieshouse.strikeoffpartnerobjectionsapi.model.HmrcCallbackPayload;
 
@@ -28,17 +26,19 @@ import static uk.gov.companieshouse.strikeoffpartnerobjectionsapi.utils.Strikeof
 @Component
 public class HmrcOutcomeCallbackClient {
 
-    private final RestTemplate restTemplate;
+    private static final String CORRELATION_ID_HEADER = "X-Correlation-ID";
+
+    private final RestClient restClient;
     private final HmrcAccessTokenProvider accessTokenProvider;
 
     /**
-     * Constructs the client with the provided REST template.
+     * Constructs the client with the provided REST client.
      *
-     * @param restTemplate the configured REST template for HTTP communication
+     * @param restClient the configured REST client for HTTP communication
      * @param accessTokenProvider provider of cached HMRC OAuth access tokens
      */
-    public HmrcOutcomeCallbackClient(RestTemplate restTemplate, HmrcAccessTokenProvider accessTokenProvider) {
-        this.restTemplate = restTemplate;
+    public HmrcOutcomeCallbackClient(RestClient restClient, HmrcAccessTokenProvider accessTokenProvider) {
+        this.restClient = restClient;
         this.accessTokenProvider = accessTokenProvider;
     }
 
@@ -80,12 +80,6 @@ public class HmrcOutcomeCallbackClient {
         try {
             ResponseEntity<Void> response = sendAuthenticatedCallback(
                     callbackEndpointUrl, payload, correlationId, accessToken);
-            if (response.getStatusCode() == HttpStatus.UNAUTHORIZED) {
-                LOGGER.info(format("HMRC callback returned 401 Unauthorized, attempting token replacement: correlationId=%s, resourceId=%s",
-                        correlationId, payload.getResourceId()), logMap);
-                response = replaceTokenAndRetry(callbackEndpointUrl, payload, correlationId, accessToken);
-            }
-
             validateSuccessfulResponse(response, correlationId, payload.getResourceId());
         } catch (HttpClientErrorException.Unauthorized exception) {
             LOGGER.info(format("HMRC callback returned 401 Unauthorized, attempting token replacement: correlationId=%s, resourceId=%s",
@@ -111,19 +105,23 @@ public class HmrcOutcomeCallbackClient {
 
     private ResponseEntity<Void> sendAuthenticatedCallback(String callbackEndpointUrl, HmrcCallbackPayload payload,
                                                             String correlationId, String accessToken) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(accessToken);
-        headers.set("X-Correlation-ID", correlationId);
-        headers.setDate(Instant.now().toEpochMilli());
-        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-
-        HttpEntity<HmrcCallbackPayload> request = new HttpEntity<>(payload, headers);
-
         LOGGER.debug(format("HMRC callback request prepared: correlationId=%s, resourceId=%s, contentType=%s",
                 correlationId, payload.getResourceId(), MediaType.APPLICATION_JSON));
 
-        return restTemplate.postForEntity(callbackEndpointUrl, request, Void.class);
+        return restClient.post()
+                .uri(callbackEndpointUrl)
+                .headers(headers -> populateCallbackHeaders(headers, correlationId, accessToken))
+                .body(payload)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    private static void populateCallbackHeaders(HttpHeaders headers, String correlationId, String accessToken) {
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(accessToken);
+        headers.set(CORRELATION_ID_HEADER, correlationId);
+        headers.setDate(Instant.now().toEpochMilli());
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
     }
 
     private void validateSuccessfulResponse(ResponseEntity<Void> response, String correlationId, String resourceId) {
